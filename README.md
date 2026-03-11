@@ -4,85 +4,106 @@ Secure browser-based authentication for headless servers via Tailscale Funnel.
 
 ## Problem
 
-You run OpenClaw (or any agent) on a headless server and need to log into web services (Amazon, JeFIT, etc.) to grab session cookies/tokens. Currently this means:
-
-1. SSH port forward
-2. VNC into the server
-3. Open browser, log in
-4. Copy cookies manually
+You run OpenClaw (or any agent) on a headless server and need to log into web services (Amazon, JeFIT, etc.) to grab session cookies/tokens. Currently this means SSH port forwarding, VNC, manual cookie copying — painful.
 
 ## Solution
 
-`auth-tunnel` automates this into a one-link flow:
+`auth-proxy` runs a reverse proxy that serves the target login page as **native HTML** through a Tailscale Funnel URL. You open the link on your phone, log in normally (responsive UI, keyboard works, everything native), and the proxy captures session cookies automatically.
 
-1. Run `auth-tunnel.sh <login-url>`
-2. Opens headless Chromium → exposes via noVNC → Tailscale Funnel
-3. You get a secure HTTPS link — open it on your phone/laptop
-4. Log in directly (credentials go to the service via HTTPS, never through the tunnel server)
-5. Press Enter → cookies extracted via Chrome DevTools Protocol
-6. Everything tears down
+**Your credentials go directly to the target service over HTTPS — never through chat or any intermediary.**
+
+## Quick Start
+
+```bash
+# Start proxy for JeFIT login
+node auth-proxy.cjs https://www.jefit.com/login \
+  --extract-cookies jefit.com \
+  --output cookies.json
+
+# In another terminal, expose via Tailscale Funnel
+tailscale funnel --https=8443 --bg http://localhost:7890
+```
+
+Open the funnel URL on your phone, log in, then visit `/__auth_proxy__/status` to save cookies.
 
 ## Requirements
 
-- `Xvfb` — virtual display
-- `chromium-browser` — headless Chrome
-- `x11vnc` — VNC server for the virtual display
-- `websockify` + `noVNC` — web-based VNC client
-- `tailscale` — with Funnel enabled
-- `node` (18+) with `ws` module (or set `NODE_PATH` to a dir containing it)
-- `jq`, `curl`
+- Node.js 18+
+- Tailscale with Funnel enabled (`tailscale funnel --help`)
 
-### Install on Ubuntu/Debian
+Optional (for VNC fallback): Xvfb, chromium-browser, x11vnc, noVNC, websockify
+
+### Tailscale Funnel Setup
 
 ```bash
-sudo apt install -y xvfb chromium-browser x11vnc novnc python3-websockify jq curl
-```
+# Allow non-root funnel usage (one-time)
+sudo tailscale set --operator=$USER
 
-Tailscale: https://tailscale.com/download
+# Test
+tailscale funnel --https=8443 --bg http://localhost:7890
+tailscale funnel --https=8443 off
+```
 
 ## Usage
 
+### auth-proxy.cjs (recommended)
+
+Reverse proxy — serves the actual login page HTML natively in your mobile browser.
+
 ```bash
-# Basic: open a login page
-./auth-tunnel.sh https://www.jefit.com/login
+node auth-proxy.cjs <login-url> [options]
 
-# Extract cookies for specific domains after login
-./auth-tunnel.sh https://www.amazon.co.uk/ap/signin \
-  --extract-cookies amazon.co.uk \
-  --output amazon-cookies.json
-
-# Custom ports (if defaults conflict)
-./auth-tunnel.sh https://example.com/login \
-  --port 10000 \
-  --vnc-port 5901 \
-  --novnc-port 6081
+Options:
+  --port PORT              Local proxy port (default: 7890)
+  --extract-cookies d1,d2  Comma-separated domains to capture cookies from
+  --output FILE            Cookie output file (default: cookies.json)
 ```
+
+**Endpoints:**
+- `/` — proxied login page
+- `/__auth_proxy__/status` — see captured cookies, "Done" button
+- `/__auth_proxy__/cookies` — JSON cookie dump
+- `/__auth_proxy__/done` — save cookies and shut down
+
+### auth-tunnel.sh (legacy/VNC)
+
+VNC-based approach — streams a headless Chromium desktop via noVNC. Works but has poor mobile UX (no native keyboard, desktop-sized viewport). Use only if the proxy approach fails for a particular site.
+
+```bash
+./auth-tunnel.sh <login-url> [options]
+
+Options:
+  --port PORT              Tailscale funnel port (default: 8443)
+  --extract-cookies d1,d2  Domains to extract cookies from via CDP
+  --output FILE            Cookie output file (default: cookies.json)
+  --resolution WxHxD       Screen resolution (default: 1280x800x24)
+```
+
+Requires: Xvfb, chromium-browser, x11vnc, noVNC, websockify, jq
 
 ## Security Model
 
-- **Credentials never leave HTTPS.** You type them directly into the target service's login page, rendered in your browser via noVNC. The tunnel only carries VNC pixel data.
-- **Tailscale Funnel** provides HTTPS with a valid certificate, authenticated by your Tailscale identity.
-- **Temporary:** Everything (browser profile, tunnel, VNC) is torn down after use.
-- **No passwords stored:** Only session cookies/tokens are extracted — never your login credentials.
+- **Credentials never leave HTTPS.** You type them into the real login page served through the proxy. The proxy sees the form submission but runs on your own server — same trust model as typing into a browser on that machine.
+- **Tailscale Funnel** provides HTTPS with a valid cert, scoped to your tailnet identity.
+- **Temporary.** Tear down the funnel after use. No persistent exposure.
+- **No passwords stored.** Only session cookies/tokens are saved.
 
 ## Cookie Output
-
-Extracted cookies are saved as JSON (Chrome DevTools Protocol format):
 
 ```json
 [
   {
-    "name": "session_id",
-    "value": "abc123...",
+    "name": "sessionToken",
+    "value": "eyJ...",
     "domain": ".example.com",
-    "path": "/",
-    "expires": 1741234567.89,
-    "httpOnly": true,
-    "secure": true,
-    "sameSite": "Lax"
+    "path": "/"
   }
 ]
 ```
+
+## OpenClaw Integration
+
+This tool is available as an OpenClaw skill. See `skills/auth-tunnel/SKILL.md` in the OpenClaw repo.
 
 ## License
 
